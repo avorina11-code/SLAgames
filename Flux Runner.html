@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Flux Runner</title>
+<meta name="claude:search" content="Jeu de plateforme façon Mario dans l’univers du WFM (gestion prévisionnelle des effectifs). Un planificateur avec casque court sur des plannings en barres de Gantt, ramasse des appels, évite pics d’appels et absences, et vise le SLA 80/20 avant 17h. Clavier ou boutons tactiles.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap">
+<style>
+:root{--bg:#e6edf8;--ink:#14213d;--card:#ffffff;--line:#c9d6ee;--blue:#2f7de1;--teal:#18a999;--warn:#e8688a;--gold:#f0a020;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0d1630;--ink:#e8eefc;--card:#16224a;--line:#2a3a70}}
+:root[data-theme="dark"]{--bg:#0d1630;--ink:#e8eefc;--card:#16224a;--line:#2a3a70}
+html{scroll-padding-top:env(safe-area-inset-top,0px);color-scheme:light dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;align-items:center;justify-content:center;padding:12px}
+.cab{width:100%;max-width:880px;background:var(--card);border:3px solid var(--ink);border-radius:20px;box-shadow:0 8px 0 var(--ink);padding:14px}
+h1{font:14px/1.3 "Press Start 2P","Courier New",monospace;margin:2px 4px 12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+h1 small{font:12px system-ui,sans-serif;opacity:.7}
+.hud{display:grid;grid-template-columns:1.6fr 1fr 1fr;gap:10px;margin-bottom:10px}
+.cell{background:var(--bg);border:2px solid var(--line);border-radius:12px;padding:7px 10px;font:10px/1.4 "Press Start 2P","Courier New",monospace}
+.cell b{display:block;font-size:13px;margin-top:5px}
+.bar{height:12px;border-radius:6px;background:var(--line);margin-top:6px;overflow:hidden;position:relative}
+.bar i{display:block;height:100%;width:100%;background:var(--teal);transition:width .15s,background .2s}
+.bar::after{content:"";position:absolute;left:80%;top:0;bottom:0;width:2px;background:var(--ink)}
+.stage{position:relative;border-radius:14px;overflow:hidden;border:3px solid var(--ink);line-height:0}
+canvas{width:100%;height:auto;display:block;background:#bfe3ff}
+.ov{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:20px;background:rgba(13,22,48,.78);color:#fff;line-height:1.5}
+.ov.hide{display:none}
+.ov h2{font:16px/1.5 "Press Start 2P","Courier New",monospace;margin:0}
+.ov p{margin:0;max-width:520px;font-size:15px}
+.keys{font-size:13px;opacity:.85}
+button{font:12px "Press Start 2P","Courier New",monospace;color:#fff;background:var(--blue);border:3px solid #0a1a3a;border-radius:12px;padding:14px 18px;box-shadow:0 5px 0 #0a1a3a;cursor:pointer}
+button:active{transform:translateY(4px);box-shadow:0 1px 0 #0a1a3a}
+button:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+.pad{display:none;justify-content:space-between;margin-top:12px;gap:10px}
+.pad button{flex:1;font-size:18px;padding:16px 0;touch-action:none;user-select:none}
+.pad .j{background:var(--teal)}
+@media (pointer:coarse){.pad{display:flex}}
+@media (max-width:560px){.hud{grid-template-columns:1fr 1fr}.hud .cell:first-child{grid-column:1/3}h1{font-size:11px}}
+</style>
+</head>
+<body>
+<main class="cab">
+  <h1>Flux Runner <small>Tiens le SLA 80/20 jusqu’à 17h</small></h1>
+  <div class="hud">
+    <div class="cell">SLA <span id="slaV">100%</span><div class="bar"><i id="slaB"></i></div></div>
+    <div class="cell">Appels traités<b id="calls">0</b></div>
+    <div class="cell">Horloge<b id="clock">08:00</b></div>
+  </div>
+  <div class="stage">
+    <canvas id="c" width="800" height="450" aria-label="Zone de jeu"></canvas>
+    <div class="ov" id="ov">
+      <h2 id="ovT">Début de shift</h2>
+      <p id="ovP">Tu es planificateur·rice. Ramasse les appels, écrase les pics d’appels et les absences, saute par-dessus les trous de planning. Garde le SLA au-dessus de 80% jusqu’à la fin du shift.</p>
+      <div class="keys">Flèches ou Q / D pour bouger · Espace ou Z pour sauter</div>
+      <button id="go">Démarrer le shift</button>
+    </div>
+  </div>
+  <div class="pad">
+    <button id="bl" aria-label="Gauche">◀</button><button id="br" aria-label="Droite">▶</button><button id="bj" class="j" aria-label="Sauter">▲</button>
+  </div>
+</main>
+<script>
+(function(){
+const cv=document.getElementById('c'),g=cv.getContext('2d'),W=800,H=450,GY=380,L=3500,FLAG=3330;
+const $=id=>document.getElementById(id);
+const COL={Appels:'#2f7de1',Mails:'#18a999',Chat:'#8a5cf6',Formation:'#f0a020',Pause:'#e8688a'};
+const ground=[[0,700],[820,1500],[1640,2300],[2420,L]];
+const plats=[[300,290,140,'Appels'],[520,235,120,'Mails'],[690,300,150,'Chat'],[900,285,150,'Formation'],[1110,225,130,'Appels'],[1300,290,110,'Pause'],[1480,300,180,'Chat'],[1720,280,140,'Mails'],[1920,220,140,'Formation'],[2120,285,120,'Appels'],[2280,300,160,'Pause'],[2520,270,150,'Chat'],[2740,215,130,'Mails'],[2950,280,140,'Appels'],[3150,230,100,'Formation']];
+const solids=[];
+ground.forEach(s=>solids.push({x:s[0],y:GY,w:s[1]-s[0],h:70,gr:1}));
+plats.forEach(p=>solids.push({x:p[0],y:p[1],w:p[2],h:18,t:p[3]}));
+const enemyDefs=[[400,350,650,'pic'],[1000,880,1450,'abs'],[1750,1660,2250,'pic'],[2050,1660,2250,'abs'],[2600,2440,3000,'pic'],[3000,2800,3300,'abs']];
+const groundCoins=[120,160,200,1200,1240,1280,1800,1840,2600,2640];
+const boosts=[[1350,255],[2350,265],[3190,195]];
+let P,items,foes,floats,cam,sla,calls,state='menu',inv,tick=0,coyote,jbuf,acc=0,last=0;
+const keys={l:0,r:0,j:0};
+function reset(){
+  P={x:40,y:GY-34,w:22,h:34,vx:0,vy:0,on:0,face:1,sx:40,sy:GY-34};
+  items=[];
+  plats.forEach(p=>{for(let i=0;i<3;i++)items.push({x:p[0]+p[2]*(i+.5)/3-7,y:p[1]-30,k:'c',ok:1})});
+  groundCoins.forEach(x=>items.push({x,y:GY-32,k:'c',ok:1}));
+  boosts.forEach(b=>items.push({x:b[0],y:b[1],k:'b',ok:1}));
+  foes=enemyDefs.map(e=>({x:e[0],min:e[1],max:e[2],k:e[3],w:28,h:26,y:GY-26,d:1,ok:1}));
+  floats=[];cam=0;sla=100;calls=0;inv=0;coyote=0;jbuf=0;hud();
+}
+function hud(){
+  const s=Math.max(0,Math.round(sla));$('slaV').textContent=s+'%';
+  const b=$('slaB');b.style.width=s+'%';b.style.background=s>=80?'#18a999':s>=40?'#f0a020':'#e8688a';
+  $('calls').textContent=calls;
+  const m=Math.min(540,Math.max(0,P.x/FLAG*540))+480,h=Math.floor(m/60),mm=Math.floor(m%60);
+  $('clock').textContent=String(h).padStart(2,'0')+':'+String(mm).padStart(2,'0');
+}
+const hit=(a,b)=>a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;
+function say(x,y,t,c){floats.push({x,y,t,c,l:45})}
+function hurt(n){
+  if(inv>0)return;sla-=n;inv=90;P.vy=-7;P.vx=-P.face*4;say(P.x,P.y-10,'-'+n+' SLA','#e8688a');
+  if(sla<=0)end(false);
+}
+function end(win){
+  state=win?'win':'over';const s=Math.max(0,Math.round(sla));
+  $('ovT').textContent=win?(s>=80?'SLA atteint !':'Shift terminé'):'Débordement';
+  $('ovP').textContent=win?('Fin de shift à 17:00 avec un SLA de '+s+'% et '+calls+' appels traités. '+(s>=80?'Objectif 80/20 tenu, bravo.':'Sous la cible de 80%, il faudra replanifier.')):'Le SLA est tombé à 0%. Les files débordent, relance un shift.';
+  $('go').textContent='Rejouer';$('ov').classList.remove('hide');
+}
+function start(){reset();state='play';$('ov').classList.add('hide');last=performance.now()}
+function step(){
+  tick++;
+  const sp=4.2;
+  P.vx=keys.l?-sp:keys.r?sp:P.vx*.5;if(keys.l)P.face=-1;if(keys.r)P.face=1;
+  if(inv>60)P.vx=P.vx;
+  P.x+=P.vx;
+  for(const s of solids)if(hit(P,s)){if(P.vx>0)P.x=s.x-P.w;else if(P.vx<0)P.x=s.x+s.w}
+  P.x=Math.max(0,P.x);
+  P.vy=Math.min(P.vy+.6,14);P.y+=P.vy;P.on=0;
+  for(const s of solids)if(hit(P,s)){if(P.vy>0){P.y=s.y-P.h;P.on=1}else P.y=s.y+s.h;P.vy=0}
+  if(P.on){coyote=7;P.sx=P.x;P.sy=P.y}else coyote--;
+  if(keys.j){jbuf=7}else{jbuf--;if(P.vy<-4)P.vy*=.6}
+  if(jbuf>0&&coyote>0){P.vy=-12;coyote=0;jbuf=0}
+  if(P.y>H+40){hurt(25);if(state==='play'){P.x=Math.max(0,P.sx-30);P.y=P.sy;P.vy=0;P.vx=0;inv=90}}
+  if(inv>0)inv--;
+  sla-=.006;
+  items.forEach(i=>{if(i.ok&&hit(P,{x:i.x,y:i.y,w:16,h:16})){i.ok=0;
+    if(i.k==='c'){calls++;sla=Math.min(100,sla+1);say(i.x,i.y,'+1 appel','#2f7de1')}
+    else{sla=Math.min(100,sla+10);say(i.x,i.y,'Renfort +10','#18a999')}}});
+  foes.forEach(e=>{if(!e.ok)return;
+    e.x+=e.d*(e.k==='pic'?1.3:.8);if(e.x<e.min){e.x=e.min;e.d=1}if(e.x+e.w>e.max){e.x=e.max-e.w;e.d=-1}
+    if(hit(P,e)){
+      if(P.vy>0&&P.y+P.h-P.vy-.1<=e.y+10){e.ok=0;P.vy=-9;sla=Math.min(100,sla+4);calls+=2;say(e.x,e.y-8,e.k==='pic'?'Pic lissé !':'Remplacé !','#f0a020')}
+      else hurt(15)}});
+  floats.forEach(f=>{f.y-=.7;f.l--});floats=floats.filter(f=>f.l>0);
+  cam=Math.max(0,Math.min(L-W,P.x-280));
+  if(P.x+P.w>=FLAG&&state==='play')end(true);
+  if(tick%4===0)hud();
+}
+function rr(x,y,w,h,r,f){g.beginPath();g.roundRect(x,y,w,h,r);g.fillStyle=f;g.fill()}
+function bg(){
+  const gr=g.createLinearGradient(0,0,0,H);gr.addColorStop(0,'#8fd0ff');gr.addColorStop(1,'#e4f5ff');g.fillStyle=gr;g.fillRect(0,0,W,H);
+  g.fillStyle='rgba(255,255,255,.85)';
+  for(let i=0;i<8;i++){const x=((i*330-cam*.2)%2700+2700)%2700-200,y=40+(i%3)*45;rr(x,y,90,34,14,'rgba(255,255,255,.9)');g.beginPath();g.moveTo(x+14,y+32);g.lineTo(x+10,y+44);g.lineTo(x+30,y+33);g.fill();
+    g.fillStyle='#8fb6e0';g.fillRect(x+14,y+12,40,4);g.fillRect(x+14,y+20,60,4);g.fillStyle='rgba(255,255,255,.85)'}
+  for(let i=0;i<14;i++){const x=i*170-cam*.35,h=110+(i*53%90);g.fillStyle='#a9c6ee';g.fillRect(x,GY-h,120,h);
+    g.fillStyle='#c6dcf7';for(let r=0;r<h-14;r+=22)for(let c=0;c<4;c++)g.fillRect(x+10+c*28,GY-h+10+r,16,10)}
+  for(let i=0;i<10;i++){const x=((i*430-cam*.55)%3000+3000)%3000-200,y=120+(i*47%120);rr(x,y,150+(i%3)*50,12,6,'rgba(47,125,225,.22)');rr(x+60,y+22,110,12,6,'rgba(24,169,153,.2)')}
+}
+function world(){
+  g.save();g.translate(-Math.round(cam),0);
+  g.fillStyle='#d9304f33';g.fillRect(cam,GY+40,W,40);
+  ground.forEach(s=>{const w=s[1]-s[0];g.fillStyle='#1c2d5e';g.fillRect(s[0],GY,w,70);rr(s[0],GY,w,14,3,'#18a999');
+    g.fillStyle='#0f1d42';for(let x=s[0];x<s[1];x+=61)g.fillRect(x,GY+14,2,10);
+    g.fillStyle='#9fb6e8';g.font='bold 10px system-ui,sans-serif';for(let h=0;h<=9;h++){const x=h*FLAG/9+20;if(x>s[0]&&x<s[1]-30)g.fillText((8+h)+'h',x,GY+44)}});
+  g.fillStyle='#e8688a';g.font='bold 11px system-ui,sans-serif';
+  [[700,820],[1500,1640],[2300,2420]].forEach(s=>g.fillText('trou de planning',s[0]+14,GY+62));
+  plats.forEach(p=>{rr(p[0],p[1],p[2],18,6,COL[p[3]]);rr(p[0]+3,p[1]+2,p[2]-6,5,3,'rgba(255,255,255,.35)');g.fillStyle='#fff';g.font='bold 11px system-ui,sans-serif';g.fillText(p[3],p[0]+10,p[1]+14)});
+  items.forEach(i=>{if(!i.ok)return;const b=Math.sin(tick*.08+i.x)*3;
+    if(i.k==='c'){rr(i.x-1,i.y+b-1,18,16,6,'#2f7de1');g.fillStyle='#fff';g.fillRect(i.x+3,i.y+b+3,10,2);g.fillRect(i.x+3,i.y+b+7,6,2);g.beginPath();g.moveTo(i.x+4,i.y+b+14);g.lineTo(i.x+2,i.y+b+19);g.lineTo(i.x+9,i.y+b+14);g.fill()}
+    else{rr(i.x-4,i.y+b-4,24,24,8,'#18a999');g.fillStyle='#fff';g.fillRect(i.x+6,i.y+b+2,4,12);g.fillRect(i.x+2,i.y+b+6,12,4)}});
+  foes.forEach(e=>{if(!e.ok)return;const w=Math.sin(tick*.2)*2;
+    if(e.k==='pic'){g.beginPath();g.moveTo(e.x,e.y+e.h);g.lineTo(e.x+4,e.y+6);g.lineTo(e.x+10,e.y+12);g.lineTo(e.x+14,e.y-2+w);g.lineTo(e.x+19,e.y+12);g.lineTo(e.x+25,e.y+6);g.lineTo(e.x+e.w,e.y+e.h);g.closePath();g.fillStyle='#e0364f';g.fill()}
+    else{rr(e.x,e.y,e.w,e.h,10,'#8a94ad');g.fillStyle='#8a94ad';for(let i=0;i<3;i++)g.fillRect(e.x+i*10,e.y+e.h-3,8,5+w)}
+    g.fillStyle='#fff';g.fillRect(e.x+6,e.y+10,6,6);g.fillRect(e.x+16,e.y+10,6,6);g.fillStyle='#14213d';g.fillRect(e.x+8+e.d,e.y+12,3,3);g.fillRect(e.x+18+e.d,e.y+12,3,3);
+    g.fillStyle='#14213d';g.font='bold 8px system-ui,sans-serif';g.fillText(e.k==='pic'?'PIC':'ABS',e.x+5,e.y+e.h-3+0)});
+  g.fillStyle='#14213d';g.fillRect(FLAG,GY-150,5,150);rr(FLAG+5,GY-150,78,36,4,'#18a999');g.fillStyle='#fff';g.font='bold 12px system-ui,sans-serif';g.fillText('Fin de shift',FLAG+10,GY-128);g.fillText('SLA 80/20',FLAG+10,GY-117);
+  player();
+  floats.forEach(f=>{g.fillStyle=f.c;g.font='bold 12px system-ui,sans-serif';g.globalAlpha=Math.min(1,f.l/20);g.fillText(f.t,f.x,f.y);g.globalAlpha=1});
+  g.restore();
+}
+function player(){
+  if(inv>0&&tick%6<3)return;
+  g.save();g.translate(Math.round(P.x+P.w/2),Math.round(P.y));g.scale(P.face,1);
+  const mv=Math.abs(P.vx)>.5&&P.on,l=mv?Math.sin(tick*.35)*5:0,air=!P.on;
+  g.fillStyle='#1c2d5e';g.fillRect(-8,24,7,10-(air?2:0));g.fillRect(1,24,7,10);
+  g.fillRect(-8+l,28,7,6);g.fillStyle='#0f1d42';g.fillRect(-9+l,32,9,3);g.fillRect(1-l,32,9,3);
+  rr(-10,12,20,15,4,'#18a999');g.fillStyle='#fff';g.fillRect(-1,12,2,8);rr(0,18,7,8,2,'#fff');g.fillStyle='#2f7de1';g.fillRect(2,20,3,2);
+  g.fillStyle='#f5c9a0';g.beginPath();g.arc(0,7,9,0,7);g.fill();
+  g.fillStyle='#5a3418';g.beginPath();g.arc(0,5,9.5,Math.PI,0);g.fill();g.fillRect(-9,4,4,6);
+  g.fillStyle='#14213d';g.fillRect(3,6,2,3);
+  g.strokeStyle='#14213d';g.lineWidth=2.5;g.beginPath();g.arc(0,5,10.5,Math.PI*1.02,Math.PI*1.98);g.stroke();
+  g.fillRect(-11,5,4,8);g.lineWidth=1.5;g.beginPath();g.moveTo(-9,13);g.quadraticCurveTo(-4,17,3,14);g.stroke();g.fillStyle='#e8688a';g.fillRect(2,13,3,3);
+  g.restore();
+}
+function frame(t){
+  if(state==='play'){acc+=Math.min(50,t-last);while(acc>=16.67){step();acc-=16.67;if(state!=='play')break}}
+  last=t;bg();world();requestAnimationFrame(frame);
+}
+function kd(e,v){const k=e.key.toLowerCase();
+  if(['arrowleft','q','a'].includes(k))keys.l=v;else if(['arrowright','d'].includes(k))keys.r=v;
+  else if(['arrowup','z','w',' '].includes(k)){keys.j=v;if(e.key===' '||k==='arrowup')e.preventDefault()}
+  if(v&&(e.key==='Enter'||e.key===' ')&&state!=='play'){start()}}
+addEventListener('keydown',e=>kd(e,1));addEventListener('keyup',e=>kd(e,0));
+[['bl','l'],['br','r'],['bj','j']].forEach(([id,k])=>{const b=$(id);
+  b.addEventListener('pointerdown',e=>{e.preventDefault();keys[k]=1});
+  ['pointerup','pointerleave','pointercancel'].forEach(ev=>b.addEventListener(ev,()=>keys[k]=0))});
+$('go').addEventListener('click',start);
+reset();requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
